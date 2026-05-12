@@ -11,9 +11,11 @@ Pector_Config* pector_config_default(void){
 	//audio info
 	config->audio_block_size = 512;
 	config->audio_step_size = 512;
-	config->audio_sample_rate = 44100;
+	config->audio_sample_rate = 16000;
 
 	config->bytes_per_audio_sample = 4; //32 bits float
+
+	config->verbose = false;
 
 	config->minimum_inter_onset_time = 0.1;//seconds
 	config->silence_threshold = -15;
@@ -35,6 +37,8 @@ Pector_Config* pector_config_web(void){
 
 	config->bytes_per_audio_sample = 4; //32 bits float
 
+	config->verbose = false;
+
 	config->minimum_inter_onset_time = 0.1;//seconds
 	
 	config->silence_threshold = -10;
@@ -55,6 +59,8 @@ Pector_Config* pector_config_ESP32(void){
 	config->audio_sample_rate = 16000;
 
 	config->bytes_per_audio_sample = 4; //32 bits float
+
+	config->verbose = false;
 
 	config->minimum_inter_onset_time = 0.1;//seconds
 	

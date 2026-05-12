@@ -222,18 +222,38 @@ void pector_stream_process_audio_block(Pector_Stream_Processor * processor,float
 		);
 	}
 
+	float audio_block_duration_in_s = processor->config->audio_block_size / ((float) processor->config->audio_sample_rate);
+	float onset_time_0 = processor->audio_block_index * audio_block_duration_in_s;
+
 	if(onsetValue > processor->config->onset_threshold){
 		float min_dbspl = processor->config->silence_threshold;
-		float audio_block_duration_in_s = processor->config->audio_block_size / ((float) processor->config->audio_sample_rate);
-		float onset_time_0 = processor->audio_block_index * audio_block_duration_in_s;
 		float onset_delta = onset_time_0 - processor->onset_time_1;
 		float dbspl = (float) pector_power_dbspl(audio_data,processor->config->audio_block_size);
 		
 		if( onset_delta > processor->config->minimum_inter_onset_time && dbspl > min_dbspl  ){
+			if(processor->config->verbose){
+				fprintf(stderr,"accepted onset at %.3fs: level=%.2fdB onset=%.2f gap=%.3fs\n",onset_time_0,dbspl,onsetValue,onset_delta);
+			}
 			processor->onset_handler(onset_time_0,processor->onset_time_1,processor->onset_time_2,processor->onset_time_3,dbspl,onsetValue);
 			processor->onset_time_3=processor->onset_time_2;
 			processor->onset_time_2=processor->onset_time_1;
 			processor->onset_time_1=onset_time_0;
+		}else if(processor->config->verbose){
+			if(onset_delta <= processor->config->minimum_inter_onset_time){
+				fprintf(stderr,"rejected onset at %.3fs: too soon after previous clap (gap=%.3fs, need > %.3fs)\n",onset_time_0,onset_delta,processor->config->minimum_inter_onset_time);
+			}
+			if(dbspl <= min_dbspl){
+				fprintf(stderr,"rejected onset at %.3fs: too quiet (level=%.2fdB, need > %.2fdB)\n",onset_time_0,dbspl,min_dbspl);
+			}
+		}
+	}else if(processor->config->verbose && onsetValue > processor->config->onset_threshold * 0.5f){
+		fprintf(stderr,"rejected onset at %.3fs: not sharp enough (onset=%.2f, need > %.2f)\n",onset_time_0,onsetValue,processor->config->onset_threshold);
+	}else if(processor->config->verbose && processor->audio_block_index % 31 == 0){
+		float dbspl = (float) pector_power_dbspl(audio_data,processor->config->audio_block_size);
+		if(isfinite(dbspl) && isfinite(onsetValue)){
+			fprintf(stderr,"listening %.1fs: level=%.2fdB onset=%.2f/%.2f\n",onset_time_0,dbspl,onsetValue,processor->config->onset_threshold);
+		}else{
+			fprintf(stderr,"listening %.1fs: no measurable input yet\n",onset_time_0);
 		}
 	}
 	

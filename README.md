@@ -29,13 +29,19 @@ ffmpeg -hide_banner -loglevel panic  -f avfoundation -i 'none:default' -ac 1 -ar
 
 The last command listens to incoming audio from the default microphone and pipes it to the pector binary which is called `bin/pector_c`. This `ffmpeg` command expects a macOS system and probably looks slightly different for your system. See here to e.g [capture audio with pulseaudio](https://trac.ffmpeg.org/wiki/Capture/PulseAudio).
 
-Another use is of pector is to execute commands on double clap. The following code snippet is used to commit code to a repository by executing a set of commands after receiving a clap. The `bin/pector_c on doubleclap` part waits until a double clap is received. The following pushes code to github when a double clap is heard.
+To see input levels and clap rejection reasons while waiting for a double clap, use the Ruby helper:
+
+```
+ruby pector.rb onclap "echo clap detected"
+```
+
+Another use is of pector is to execute commands on double clap. The following code snippet is used to commit code to a repository by executing a set of commands after receiving a clap. The `bin/pector_c on clap` part waits until a double clap is received. The following pushes code to github when a double clap is heard.
 
 ```
 alias microphone="ffmpeg -hide_banner -loglevel panic  -f avfoundation -i 'none:default' -ac 1 -ar 16000 -f f32le -acodec pcm_f32le pipe:1"
 while true
 do
-  microphone | bin/pector_c on doubleclap
+  microphone | bin/pector_c on clap
   git add .
   git commit -m "Code commit on double clap"
   git push origin
@@ -94,6 +100,4 @@ Please do use the issue tracker or send in merge requests or fork! Small disclai
 pector is written by Joren Six
 
 pector uses [PFFFT](https://bitbucket.org/jpommier/pffft) by Julien Pommier. Some code in the precussion detection algorithm is based on TarsosDSP, by Joren Six, which is again based on aubio.
-
-
 

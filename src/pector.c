@@ -25,11 +25,11 @@
 
 void pector_print_help(const char* message){
     fprintf(stderr,"%s",message);
-    fprintf(stderr,"\tpector_c [audio.raw |on clap] \n");
-    f
+    fprintf(stderr,"\n\tpector_c [--debug] [audio.raw | on clap] \n");
     fprintf(stderr,"\t\tIf a name of a raw file is given, it is analyzed. A raw audio file should contain mono f32 samples\n");
     fprintf(stderr,"\t\tIf nothing is given, samples are read from STDIN \n");
-    printf(stderr,"\t\tIf on clap is given, the percussion detector waits for a double clap and then exits.\n");
+    fprintf(stderr,"\t\tIf on clap is given, the percussion detector waits for a double clap and then exits.\n");
+    fprintf(stderr,"\t\tIf --debug or -v is given, input levels and clap rejection reasons are printed to STDERR.\n");
     exit(-10);
 }
 
@@ -53,20 +53,48 @@ int main(int argc, const char* argv[]){
     
     Pector_Config* config = pector_config_default();
     Pector_Stream_Processor* processor;
-    if(argc == 1){
+    const char* args[3];
+    int arg_count = 0;
+
+    for(int i = 1; i < argc; i++){
+        if(strcmp(argv[i], "--debug") == 0 || strcmp(argv[i], "-v") == 0){
+            config->verbose = true;
+        }else if(arg_count < 3){
+            args[arg_count] = argv[i];
+            arg_count++;
+        }else{
+            pector_print_help("Invalid number of command line arguments.");
+        }
+    }
+
+    if(config->verbose){
+        fprintf(stderr,"pector_c debug mode enabled\n");
+        fprintf(stderr,"sample_rate=%zuHz block_size=%zu onset_threshold=%.2f silence_threshold=%.2fdB min_gap=%.2fs\n",
+            config->audio_sample_rate,
+            config->audio_block_size,
+            config->onset_threshold,
+            config->silence_threshold,
+            config->minimum_inter_onset_time);
+    }
+
+    if(arg_count == 0){
         //fprintf(stdout,"Running pector, reading samples from STDIN \n");
         processor = pector_stream_processor_new(config,NULL,NULL);
         pector_stream_processor_process(processor);
         pector_stream_processor_destroy(processor);
-    }else if (argc == 2){
+    }else if (arg_count == 1){
         //fprintf(stdout,"Running pector, reading samples from %s \n",argv[1]);
-        processor = pector_stream_processor_new(config,argv[1],NULL);
+        processor = pector_stream_processor_new(config,args[0],NULL);
         pector_stream_processor_process(processor);
         pector_stream_processor_destroy(processor);
-    }else if (argc == 3){
+    }else if (arg_count == 2 && strcmp(args[0], "on") == 0 && strcmp(args[1], "clap") == 0){
         processor = pector_stream_processor_new(config,NULL,pector_exit_after_double_clap_handler);
         pector_stream_processor_process(processor);
         pector_stream_processor_destroy(processor);
+        if(config->verbose){
+            fprintf(stderr,"Input ended before a double clap was detected.\n");
+        }
+        return 2;
     }else{
         pector_print_help("Invalid number of command line arguments.");
     }

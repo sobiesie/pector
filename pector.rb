@@ -10,7 +10,25 @@ AUDIO_DURATION_COMMAND = "ffprobe -i \"__input__\" -show_entries format=duration
 AUDIO_CONVERT_COMMAND = "ffmpeg -hide_banner -y -loglevel panic  -i \"__input__\" -ac 1 -ar #{TARGET_SAMPLE_RATE} -f f32le -acodec pcm_f32le \"__output__\""
 AUDIO_CONVERT_FROM_RAW_COMMAND = "ffmpeg -hide_banner -y -loglevel panic  -ac 1 -ar #{TARGET_SAMPLE_RATE} -f f32le -acodec pcm_f32le -i \"__input__\"  \"__output__\""
 AUDIO_CONVERT_COMMAND_WITH_START_DURATION = "ffmpeg -hide_banner -y -loglevel panic -ss __start__ -i \"__input__\" -t __duration__ -ac 1 -ar #{TARGET_SAMPLE_RATE} -f f32le -acodec pcm_f32le \"__output__\""
-MIC_INPUT = "ffmpeg -hide_banner -loglevel panic  -f avfoundation -i 'none:default' -ac 1 -ar #{TARGET_SAMPLE_RATE} -f f32le -acodec pcm_f32le pipe:1"
+MIC_INPUT = [
+  "ffmpeg",
+  "-hide_banner",
+  "-loglevel",
+  "fatal",
+  "-f",
+  "avfoundation",
+  "-i",
+  "none:default",
+  "-ac",
+  "1",
+  "-ar",
+  TARGET_SAMPLE_RATE.to_s,
+  "-f",
+  "f32le",
+  "-acodec",
+  "pcm_f32le",
+  "pipe:1"
+]
 EXECUTABLE_LOCATION = "bin/pector_c"
 
 
@@ -40,36 +58,63 @@ def audio_file_list(arg,files_to_process)
   files_to_process
 end
 
-def with_converted_audio(audio_filename_escaped)
+def with_converted_audio(audio_filename)
   tempfile = Tempfile.new(["audio_#{rand(20000)}", '.raw'])
-  convert_command = AUDIO_CONVERT_COMMAND
-  convert_command = convert_command.gsub("__input__",audio_filename_escaped)
-  convert_command = convert_command.gsub("__output__",tempfile.path)
-  system convert_command
+  begin
+    converted = system(
+      "ffmpeg",
+      "-hide_banner",
+      "-y",
+      "-loglevel",
+      "panic",
+      "-i",
+      audio_filename,
+      "-ac",
+      "1",
+      "-ar",
+      TARGET_SAMPLE_RATE.to_s,
+      "-f",
+      "f32le",
+      "-acodec",
+      "pcm_f32le",
+      tempfile.path
+    )
+    raise "Could not convert #{audio_filename}" unless converted
 
-  yield tempfile
-
-  #remove the temp file afer use
-  tempfile.close
-  tempfile.unlink
+    yield tempfile
+  ensure
+    #remove the temp file after use
+    tempfile.close
+    tempfile.unlink
+  end
 end
 
 def microphone
-  argument = ""
-  puts "#{MIC_INPUT} | #{EXECUTABLE_LOCATION}"
-  #Open3.pipeline(MIC_INPUT, [EXECUTABLE_LOCATION])
+  STDERR.puts "Listening to the default macOS microphone. Press Ctrl+C to stop."
+  Open3.pipeline(MIC_INPUT, [EXECUTABLE_LOCATION])
 end
 
 def wait_for_clap
-  system "#{MIC_INPUT} | #{EXECUTABLE_LOCATION} on clap"
+  STDERR.puts "Listening for a double clap. Press Ctrl+C to stop."
+  statuses = Open3.pipeline(MIC_INPUT, [EXECUTABLE_LOCATION, "on", "clap", "--debug"])
+  statuses.last&.success?
 end
 
 if ARGV.size == 0
   microphone
 elsif (ARGV.size >= 1 and ARGV[0] == "onclap" )
   command = ARGV[1]
+  if command.nil?
+    STDERR.puts "Usage: #{File.basename($PROGRAM_NAME)} onclap COMMAND"
+    exit 1
+  end
   while true
-    wait_for_clap
+    unless wait_for_clap
+      STDERR.puts "Microphone listener exited with an error."
+      STDERR.puts "If this happened immediately, check macOS microphone permission for Terminal and confirm ffmpeg can access avfoundation."
+      exit 1
+    end
+    puts "Double clap detected."
     puts "Executing: " + command
     system(command)
   end
@@ -81,9 +126,7 @@ else
 
   audio_files.each do |audio_file|
     with_converted_audio(audio_file) do |tempfile|
-        system " #{tempfile.path}"
+        system EXECUTABLE_LOCATION, tempfile.path
     end
 end
 end
-
-
