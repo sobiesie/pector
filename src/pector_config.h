@@ -60,6 +60,11 @@
 		 * Onset is accepted when this is exceeded.
 		 */
 		float onset_threshold;
+
+		/**
+		 * Maximum time between accepted onsets for a clap pattern, in seconds.
+		 */
+		float max_clap_gap;
 	};
 
 	/**
@@ -79,4 +84,3 @@
 	void pector_config_destroy(Pector_Config *config);
 
 #endif // PECTOR_CONFIG_H
-

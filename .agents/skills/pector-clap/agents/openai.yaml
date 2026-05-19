@@ -1,0 +1,4 @@
+interface:
+  display_name: "Pector Clap"
+  short_description: "Use pector double claps to trigger local agent commands."
+  default_prompt: "Use pector-clap to configure a double-clap trigger for my coding agent."

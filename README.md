@@ -35,6 +35,36 @@ To see input levels and clap rejection reasons while waiting for a double clap, 
 ruby pector.rb onclap "echo clap detected"
 ```
 
+## pector for coding agents
+
+`tools/pector-agent` is a configurable wrapper for using a double clap to run local coding-agent commands such as `codex open`, `claude`, `opencode`, or `clu open`. It keeps user preferences in `~/.config/pector/agent.yml` so agents can safely customize profiles, microphone settings, thresholds, cooldowns, and confirmation prompts.
+
+Create the default config and check the local setup:
+
+```
+tools/pector-agent init
+tools/pector-agent check
+```
+
+Start listening with the active profile:
+
+```
+tools/pector-agent listen
+```
+
+Useful customization commands:
+
+```
+tools/pector-agent profile list
+tools/pector-agent profile use claude
+tools/pector-agent profile create clu-open clu open
+tools/pector-agent set trigger.max_clap_gap_seconds 0.65
+tools/pector-agent set --profile coding action.confirm_before_run true
+tools/pector-agent calibrate 12
+```
+
+For agent discovery, this repository includes a portable skill at `.agents/skills/pector-clap`. Agents that understand `SKILL.md`-style skills can use it to initialize, configure, and run pector. To make it available globally, copy that folder to the agent skill location you use, for example `~/.agents/skills/pector-clap`, `~/.claude/skills/pector-clap`, or `~/.config/opencode/skills/pector-clap`.
+
 Another use is of pector is to execute commands on double clap. The following code snippet is used to commit code to a repository by executing a set of commands after receiving a clap. The `bin/pector_c on clap` part waits until a double clap is received. The following pushes code to github when a double clap is heard.
 
 ```
@@ -100,4 +130,3 @@ Please do use the issue tracker or send in merge requests or fork! Small disclai
 pector is written by Joren Six
 
 pector uses [PFFFT](https://bitbucket.org/jpommier/pffft) by Julien Pommier. Some code in the precussion detection algorithm is based on TarsosDSP, by Joren Six, which is again based on aubio.
-

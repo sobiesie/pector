@@ -1,0 +1,391 @@
+#!/usr/bin/env ruby
+
+require "fileutils"
+require "open3"
+require "optparse"
+require "rbconfig"
+require "shellwords"
+require "timeout"
+require "yaml"
+
+APP_NAME = "pector-agent"
+DEFAULT_CONFIG_PATH = File.expand_path("~/.config/pector/agent.yml")
+
+DEFAULT_CONFIG = {
+  "version" => 1,
+  "active_profile" => "coding",
+  "trigger" => {
+    "mode" => "double-clap",
+    "sample_rate" => 16_000,
+    "min_onset_gap_seconds" => 0.10,
+    "max_clap_gap_seconds" => 0.45,
+    "silence_threshold_db" => -15.0,
+    "onset_threshold" => 90.0,
+    "cooldown_seconds" => 2.5
+  },
+  "microphone" => {
+    "backend" => "auto",
+    "device" => "default"
+  },
+  "notifications" => {
+    "enabled" => true,
+    "on_listening" => "Pector listening for a double clap.",
+    "on_trigger" => "Double clap detected.",
+    "on_error" => "Pector listener stopped."
+  },
+  "profiles" => {
+    "coding" => {
+      "action" => {
+        "command" => "codex",
+        "args" => ["open"],
+        "working_dir" => ".",
+        "confirm_before_run" => false
+      }
+    },
+    "claude" => {
+      "action" => {
+        "command" => "claude",
+        "args" => [],
+        "working_dir" => ".",
+        "confirm_before_run" => false
+      }
+    },
+    "opencode" => {
+      "action" => {
+        "command" => "opencode",
+        "args" => [],
+        "working_dir" => ".",
+        "confirm_before_run" => false
+      }
+    },
+    "safe" => {
+      "action" => {
+        "command" => "echo",
+        "args" => ["clap detected"],
+        "working_dir" => ".",
+        "confirm_before_run" => true
+      }
+    }
+  }
+}.freeze
+
+def repo_root
+  File.expand_path("..", __dir__)
+end
+
+def config_path
+  File.expand_path(ENV.fetch("PECTOR_AGENT_CONFIG", DEFAULT_CONFIG_PATH))
+end
+
+def deep_merge(base, override)
+  base.merge(override) do |_key, old_value, new_value|
+    if old_value.is_a?(Hash) && new_value.is_a?(Hash)
+      deep_merge(old_value, new_value)
+    else
+      new_value
+    end
+  end
+end
+
+def load_config
+  return DEFAULT_CONFIG.dup unless File.exist?(config_path)
+
+  loaded = YAML.safe_load(File.read(config_path), permitted_classes: [Symbol], aliases: false) || {}
+  deep_merge(DEFAULT_CONFIG, loaded)
+end
+
+def save_config(config)
+  FileUtils.mkdir_p(File.dirname(config_path))
+  File.write(config_path, "#{config.to_yaml}\n")
+end
+
+def notify(config, message_key)
+  return unless config.dig("notifications", "enabled")
+
+  message = config.dig("notifications", message_key)
+  return if message.nil? || message.empty?
+
+  warn message
+end
+
+def pector_binary
+  File.join(repo_root, "bin", "pector_c")
+end
+
+def ensure_binary!
+  return if File.executable?(pector_binary)
+
+  warn "Building pector_c with make..."
+  success = system("make", chdir: repo_root)
+  abort "Could not build #{pector_binary}." unless success && File.executable?(pector_binary)
+end
+
+def ensure_command!(name)
+  ENV.fetch("PATH", "").split(File::PATH_SEPARATOR).any? do |path|
+    File.executable?(File.join(path, name))
+  end
+end
+
+def microphone_command(config)
+  sample_rate = config.dig("trigger", "sample_rate").to_s
+  mic = config.fetch("microphone", {})
+  backend = mic.fetch("backend", "auto")
+  device = mic.fetch("device", "default")
+  host_os = RbConfig::CONFIG.fetch("host_os")
+
+  backend = "avfoundation" if backend == "auto" && host_os.match?(/darwin/i)
+  backend = "pulse" if backend == "auto" && host_os.match?(/linux/i)
+  backend = "dshow" if backend == "auto" && host_os.match?(/mswin|mingw|cygwin/i)
+
+  case backend
+  when "avfoundation"
+    ["ffmpeg", "-hide_banner", "-loglevel", "fatal", "-f", "avfoundation", "-i", "none:#{device}", "-ac", "1", "-ar", sample_rate, "-f", "f32le", "-acodec", "pcm_f32le", "pipe:1"]
+  when "pulse"
+    ["ffmpeg", "-hide_banner", "-loglevel", "fatal", "-f", "pulse", "-i", device, "-ac", "1", "-ar", sample_rate, "-f", "f32le", "-acodec", "pcm_f32le", "pipe:1"]
+  when "alsa"
+    ["ffmpeg", "-hide_banner", "-loglevel", "fatal", "-f", "alsa", "-i", device, "-ac", "1", "-ar", sample_rate, "-f", "f32le", "-acodec", "pcm_f32le", "pipe:1"]
+  when "dshow"
+    ["ffmpeg", "-hide_banner", "-loglevel", "fatal", "-f", "dshow", "-i", "audio=#{device}", "-ac", "1", "-ar", sample_rate, "-f", "f32le", "-acodec", "pcm_f32le", "pipe:1"]
+  else
+    abort "Unsupported microphone backend: #{backend}"
+  end
+end
+
+def detector_command(config, debug: false)
+  trigger = config.fetch("trigger", {})
+  args = [
+    pector_binary,
+    "--onset-threshold", trigger.fetch("onset_threshold").to_s,
+    "--silence-threshold-db", trigger.fetch("silence_threshold_db").to_s,
+    "--min-onset-gap-seconds", trigger.fetch("min_onset_gap_seconds").to_s,
+    "--max-clap-gap-seconds", trigger.fetch("max_clap_gap_seconds").to_s
+  ]
+  args << "--debug" if debug
+  args + ["on", "clap"]
+end
+
+def active_profile(config, explicit_profile = nil)
+  profile_name = explicit_profile || config.fetch("active_profile")
+  profile = config.fetch("profiles", {})[profile_name]
+  abort "Unknown profile: #{profile_name}" if profile.nil?
+
+  [profile_name, profile]
+end
+
+def parse_command(command, args)
+  if args && !args.empty?
+    [command.to_s] + args.map(&:to_s)
+  else
+    Shellwords.split(command.to_s)
+  end
+end
+
+def expand_working_dir(path)
+  File.expand_path(path || ".")
+end
+
+def run_action!(config, profile_name, profile)
+  action = profile.fetch("action", {})
+  command = action.fetch("command")
+  argv = parse_command(command, action.fetch("args", []))
+  abort "Profile #{profile_name} has an empty action command." if argv.empty?
+
+  cwd = expand_working_dir(action.fetch("working_dir", "."))
+  if action.fetch("confirm_before_run", false)
+    warn "Run #{argv.shelljoin} in #{cwd}? [y/N]"
+    answer = $stdin.gets.to_s.strip.downcase
+    return unless answer == "y" || answer == "yes"
+  end
+
+  notify(config, "on_trigger")
+  system(*argv, chdir: cwd)
+end
+
+def wait_for_double_clap(config, debug: false)
+  statuses = Open3.pipeline(microphone_command(config), detector_command(config, debug: debug))
+  statuses.last&.success?
+end
+
+def command_init(force: false)
+  if File.exist?(config_path) && !force
+    puts "Config already exists: #{config_path}"
+    return
+  end
+
+  save_config(DEFAULT_CONFIG)
+  puts "Created #{config_path}"
+end
+
+def command_list_profiles(config)
+  active = config.fetch("active_profile")
+  config.fetch("profiles", {}).keys.sort.each do |name|
+    marker = name == active ? "*" : " "
+    puts "#{marker} #{name}"
+  end
+end
+
+def command_use_profile(config, name)
+  abort "Usage: #{APP_NAME} profile use NAME" if name.nil?
+  abort "Unknown profile: #{name}" unless config.fetch("profiles", {}).key?(name)
+
+  config["active_profile"] = name
+  save_config(config)
+  puts "Active profile: #{name}"
+end
+
+def command_create_profile(config, name, command)
+  abort "Usage: #{APP_NAME} profile create NAME COMMAND..." if name.nil? || command.empty?
+
+  config["profiles"][name] = {
+    "action" => {
+      "command" => command.shelljoin,
+      "args" => [],
+      "working_dir" => ".",
+      "confirm_before_run" => true
+    }
+  }
+  save_config(config)
+  puts "Created profile: #{name}"
+end
+
+def parse_value(value)
+  YAML.safe_load(value, permitted_classes: [], aliases: false)
+rescue Psych::SyntaxError
+  value
+end
+
+def command_set(config, dotted_key, raw_value, profile_name: nil)
+  abort "Usage: #{APP_NAME} set KEY VALUE" if dotted_key.nil? || raw_value.nil?
+
+  target = config
+  if profile_name
+    abort "Unknown profile: #{profile_name}" unless config.fetch("profiles", {}).key?(profile_name)
+    target = config["profiles"][profile_name]
+  end
+
+  keys = dotted_key.split(".")
+  leaf = keys.pop
+  keys.each do |key|
+    target[key] ||= {}
+    abort "Cannot set through non-object key: #{key}" unless target[key].is_a?(Hash)
+    target = target[key]
+  end
+  target[leaf] = parse_value(raw_value)
+  save_config(config)
+  puts "Set #{profile_name ? "#{profile_name}." : ""}#{dotted_key} = #{target[leaf].inspect}"
+end
+
+def command_check(config)
+  puts "Config: #{config_path}"
+  puts "ffmpeg: #{ensure_command!("ffmpeg") ? "ok" : "missing"}"
+  puts "make: #{ensure_command!("make") ? "ok" : "missing"}"
+  ensure_binary!
+  puts "pector_c: #{pector_binary}"
+  puts "microphone: #{microphone_command(config).shelljoin}"
+  puts "detector: #{detector_command(config).shelljoin}"
+end
+
+def command_calibrate(config, seconds, debug: false)
+  ensure_binary!
+  warn "Listening for #{seconds}s. Clap a few times; pector will print levels and rejection reasons."
+  begin
+    Timeout.timeout(seconds) do
+      wait_for_double_clap(config, debug: true)
+    end
+  rescue Timeout::Error
+    warn "Calibration capture finished."
+  end
+  warn "Tip: raise trigger.onset_threshold to reduce false positives; lower it if claps are missed."
+  warn "Tip: increase trigger.max_clap_gap_seconds if your double clap is slower."
+end
+
+def command_listen(config, profile_name: nil, once: false, debug: false)
+  ensure_binary!
+  name, profile = active_profile(config, profile_name)
+  notify(config, "on_listening")
+  warn "Using profile #{name}. Press Ctrl+C to stop."
+
+  loop do
+    ok = wait_for_double_clap(config, debug: debug)
+    unless ok
+      notify(config, "on_error")
+      exit 1
+    end
+
+    run_action!(config, name, profile)
+    break if once
+
+    sleep config.dig("trigger", "cooldown_seconds").to_f
+  end
+end
+
+def print_usage
+  puts <<~USAGE
+    Usage:
+      #{APP_NAME} init [--force]
+      #{APP_NAME} listen [--profile NAME] [--once] [--debug]
+      #{APP_NAME} profile list
+      #{APP_NAME} profile use NAME
+      #{APP_NAME} profile create NAME COMMAND...
+      #{APP_NAME} set [--profile NAME] KEY VALUE
+      #{APP_NAME} config path|show
+      #{APP_NAME} check
+      #{APP_NAME} calibrate [SECONDS]
+  USAGE
+end
+
+command = ARGV.shift
+case command
+when "init"
+  force = ARGV.delete("--force")
+  command_init(force: !!force)
+when "listen"
+  options = { profile: nil, once: false, debug: false }
+  OptionParser.new do |parser|
+    parser.on("--profile NAME") { |value| options[:profile] = value }
+    parser.on("--once") { options[:once] = true }
+    parser.on("--debug") { options[:debug] = true }
+  end.parse!(ARGV)
+  command_listen(load_config, profile_name: options[:profile], once: options[:once], debug: options[:debug])
+when "profile"
+  config = load_config
+  subcommand = ARGV.shift
+  case subcommand
+  when "list"
+    command_list_profiles(config)
+  when "use"
+    command_use_profile(config, ARGV.shift)
+  when "create"
+    command_create_profile(config, ARGV.shift, ARGV)
+  else
+    print_usage
+    exit 1
+  end
+when "set"
+  options = { profile: nil }
+  OptionParser.new do |parser|
+    parser.on("--profile NAME") { |value| options[:profile] = value }
+  end.parse!(ARGV)
+  command_set(load_config, ARGV.shift, ARGV.shift, profile_name: options[:profile])
+when "config"
+  case ARGV.shift
+  when "path"
+    puts config_path
+  when "show"
+    puts load_config.to_yaml
+  else
+    print_usage
+    exit 1
+  end
+when "check"
+  command_check(load_config)
+when "calibrate"
+  seconds = (ARGV.shift || 12).to_i
+  command_calibrate(load_config, seconds)
+when nil, "--help", "-h", "help"
+  print_usage
+else
+  warn "Unknown command: #{command}"
+  print_usage
+  exit 1
+end

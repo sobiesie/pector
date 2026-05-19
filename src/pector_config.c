@@ -21,6 +21,7 @@ Pector_Config* pector_config_default(void){
 	config->silence_threshold = -15;
 
 	config->onset_threshold = 90.0;
+	config->max_clap_gap = 0.45;
 
 	//matcher configuration
 
@@ -44,6 +45,7 @@ Pector_Config* pector_config_web(void){
 	config->silence_threshold = -10;
 
 	config->onset_threshold = 90.0;
+	config->max_clap_gap = 0.45;
 
 	//matcher configuration
 
@@ -67,6 +69,7 @@ Pector_Config* pector_config_ESP32(void){
 	config->silence_threshold = -10;
 
 	config->onset_threshold = 900.0;
+	config->max_clap_gap = 0.45;
 
 	//matcher configuration
 
